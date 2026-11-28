@@ -24,6 +24,8 @@
  *     「你可以不同意我」不等于「我把说过的抹掉」，后者才是不诚实。
  */
 
+import { isDbInt } from '../utils/num.js';
+
 /** 可标记「不同意」的诊断项目录：只收**结论/画像**类，事实类（成本/行为）不可标记 */
 export const DIAGNOSIS_CATALOG = [
   {
@@ -67,6 +69,8 @@ const CATALOG_KEYS = new Set(DIAGNOSIS_CATALOG.map((d) => d.key));
 
 /** 理由长度上限：与项目 textSanitize 口径一致，防止用超长文本淹没留痕表 */
 export const REASON_MAX_LEN = 300;
+/** 证据摘要长度上限：与迁移 0022 的 evidence_text VARCHAR(600) 对齐，越界须截断而非下发 SQL */
+export const EVIDENCE_TEXT_MAX_LEN = 600;
 /** 单会话可标记的诊断项数量上限（=目录大小），防御性常数 */
 export const MAX_OBJECTIONS_PER_SESSION = DIAGNOSIS_CATALOG.length;
 
@@ -173,9 +177,14 @@ export function buildObjectionRecord(raw, ctx = {}) {
 
   const sidRaw = r.sessionId;
   const sidNum = Number(sidRaw);
-  const sessionId = sidRaw != null && sidRaw !== '' && Number.isInteger(sidNum) && sidNum > 0 ? sidNum : null;
+  // session_id 是 int4：Number.isInteger(1e20) 为 true，越界值原样下发 SQL 会抛
+  // 22003（out of range for type integer）→ 500。沿用既有「非法回落 null」口径：
+  // isDbInt 收敛到 int4 上限，合法正整数结果不变，越界/Infinity/小数一律当无会话。
+  const sessionId = sidRaw != null && sidRaw !== '' && isDbInt(sidNum) && sidNum > 0 ? sidNum : null;
   const now = cx.now instanceof Date ? cx.now : new Date();
   const ev = cx.evidence && typeof cx.evidence === 'object' ? cx.evidence : {};
+  const sampleNum = Number(ev.sampleSize);
+  const sampleFloor = Math.floor(sampleNum);
 
   return {
     ownerKey,
@@ -185,9 +194,11 @@ export function buildObjectionRecord(raw, ctx = {}) {
     diagnosisKey: v.key,
     reason: textOf(r.reason).slice(0, REASON_MAX_LEN),
     createdAt: now.toISOString(),
-    // 证据指纹：留痕时把当时的诊断摘要一起存，日后可核对「当时到底给了什么结论」
-    evidenceText: textOf(ev.text) || null,
-    sampleSize: Number.isFinite(Number(ev.sampleSize)) && Number(ev.sampleSize) >= 0 ? Math.floor(Number(ev.sampleSize)) : null,
+    // 证据指纹：留痕时把当时的诊断摘要一起存，日后可核对「当时到底给了什么结论」。
+    // varchar(600) 对超长文本直接抛 22001 → 500；此处截断而非拒收，合法短文本零变化。
+    evidenceText: textOf(ev.text).slice(0, EVIDENCE_TEXT_MAX_LEN) || null,
+    // sample_size 同为 int4：只判 >=0 拦不住 1e20 / 2147483648，仍会触发 22003。
+    sampleSize: Number.isFinite(sampleNum) && sampleNum >= 0 && isDbInt(sampleFloor) ? sampleFloor : null,
   };
 }
 
