@@ -123,7 +123,8 @@ export default function Login() {
     >
       <Card className="auth-card">
         <Title level={4} style={{ textAlign: 'center', marginBottom: 24 }}>
-          进入交易大厅
+          {/* RQ-233 首屏叙事训练导向：旧「进入交易大厅」与训练内核错位（F-124） */}
+          开始训练
         </Title>
         <Tabs
           centered

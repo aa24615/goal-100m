@@ -39,6 +39,7 @@ import { execFileSync } from 'node:child_process';
 
 import { checkTelemetryConsistency, recordVerification, verificationStreak, latestVerifications } from '../services/releaseGateService.js';
 import { scanRepoWording } from '../services/identityWordingService.js';
+import { scanNarrativeFiles } from '../services/narrativeService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -325,6 +326,39 @@ export function checkIdentityWordingCompliance({ paths = null, readFn = readFile
   };
 }
 
+/**
+ * 首屏叙事导向合规（RQ-233 · F-124）。
+ *
+ * 与 checkIdentityWordingCompliance 分工：后者管 README 的「行情性质」
+ * （真实 A 股 vs 虚拟仿真），本项管首屏渲染文案的「产品叙事」
+ * （训练/复盘 vs 交易大厅/行情）。扫描时剥离注释，只看真正渲染给用户
+ * 的字面量，避免注释里的历史说明造成误报。
+ */
+export function checkFirstScreenNarrative({
+  paths = null,
+  readFn = readFileSync,
+  existsFn = existsSync,
+} = {}) {
+  const targets = Array.isArray(paths) && paths.length
+    ? paths
+    : [
+        join(REPO_ROOT, 'frontend', 'src', 'pages', 'Login.tsx'),
+        join(REPO_ROOT, 'frontend', 'src', 'components', 'LoginBrand.tsx'),
+        join(REPO_ROOT, 'frontend', 'src', 'components', 'LandingHero.tsx'),
+      ];
+  const r = scanNarrativeFiles({ paths: targets, readFn, existsFn });
+  return {
+    name: 'first-screen-narrative',
+    ok: r.ok,
+    warn: !r.ok,
+    detail: r.ok
+      ? `首屏 ${r.checked.length} 个文件叙事训练导向，无「交易大厅」门面错位（RQ-233）`
+      : `首屏叙事失守：${r.offenders.map((o) => `${o.path.split('/').slice(-1)[0]}:${o.words.join('/')}`).join('；')}${r.missing.length ? `；缺失文件 ${r.missing.length} 个` : ''}`,
+    offenders: r.offenders,
+    missing: r.missing,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -476,6 +510,8 @@ export async function runVerify(opts = {}) {
     await checkStatusTruth({ ...o, baseUrl }),
     // v17 RQ-193：身份口径合规固化（README 不得含虚拟仿真/交易大厅误述）
     checkIdentityWordingCompliance({ ...o }),
+    // v39 RQ-233：首屏叙事导向固化（首屏渲染文案不得含「交易大厅」门面错位）
+    checkFirstScreenNarrative({ ...o }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
