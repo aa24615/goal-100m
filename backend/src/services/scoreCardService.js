@@ -16,6 +16,7 @@
 
 import { resolveTier, RATIO_GUARD_THRESHOLD, errorBandOf } from './checkupService.js';
 import { SEGMENT_TAGS } from './blindService.js';
+import { unifiedDisclaimer } from './disclaimerService.js';
 
 const ACTION_LABEL = { BUY: '买入', SELL: '卖出', HOLD: '观望' };
 
@@ -70,9 +71,9 @@ export function buildScoreCard(o) {
   lines.push(`可信度：${band.text}`);
   lines.push(`不能拿它做什么：${band.cannot}`);
 
-  const text = ['【训练成绩卡 · 赚一个小目标】', ...lines, sc.disclaimer || '模拟训练成绩基于真实历史行情，不构成投资建议，不承诺任何收益。'].join(
-    '\n'
-  );
+  // RQ-249 口径纠偏：默认文案统一走 disclaimerService（真实 A 股行情 + 模拟撮合）
+  const disclaimerText = sc.disclaimer || unifiedDisclaimer('scoreCard');
+  const text = ['【训练成绩卡 · 赚一个小目标】', ...lines, disclaimerText].join('\n');
 
   return {
     title: '训练成绩卡',
@@ -90,7 +91,7 @@ export function buildScoreCard(o) {
     },
     cannotDo: band.cannot,
     // 硬约束：不承诺任何实物或现金奖励
-    disclaimer: sc.disclaimer || '模拟训练成绩基于真实历史行情，不构成投资建议，不承诺任何收益或奖励。',
+    disclaimer: disclaimerText,
     tier: { key: tier.key, label: tier.label, remaining: tier.remaining, nextLabel: tier.next?.label ?? null },
   };
 }

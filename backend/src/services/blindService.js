@@ -18,6 +18,7 @@ import { buildCheckup, buildPrescription, disciplineRate, SAMPLE_THRESHOLD } fro
 import { round2, pct2 } from '../utils/time.js';
 import { identityOf } from './guestService.js';
 import { DEFAULT_BARS, MIN_BARS, DEFAULT_PRESET_KEY } from './sessionLengthService.js';
+import { unifiedDisclaimer } from './disclaimerService.js';
 
 const DEFAULT_CAPITAL = 1000000;
 /**
@@ -887,7 +888,8 @@ export function buildBlindScore({ state, decisions = [], startedAt, finishedAt, 
         : '样本已足够，可进入交易体检单查看跨会话结论。',
     realizedTotal: round2(st.realizedTotal || 0),
     feeTotal: round2(st.feeTotal || 0),
-    disclaimer: '模拟训练成绩基于真实历史行情，不构成投资建议，不承诺任何收益。',
+    // RQ-249 口径纠偏：与 settlement/scoreCard 共用统一免责声明
+    disclaimer: unifiedDisclaimer('blindScore'),
   };
 }
 

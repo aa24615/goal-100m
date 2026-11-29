@@ -40,6 +40,7 @@ import { execFileSync } from 'node:child_process';
 import { checkTelemetryConsistency, recordVerification, verificationStreak, latestVerifications } from '../services/releaseGateService.js';
 import { scanRepoWording } from '../services/identityWordingService.js';
 import { scanNarrativeFiles } from '../services/narrativeService.js';
+import { UNIFIED_DISCLAIMER, auditDisclaimer } from '../services/disclaimerService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -359,6 +360,24 @@ export function checkFirstScreenNarrative({
   };
 }
 
+/**
+ * 免责声明口径合规（RQ-249 · F-125）：
+ * 统一文案必须同时含「真实 A 股行情」+「模拟撮合」，且保留历史承诺锚点、不含禁用词。
+ * 把 RQ-249 固化进发布后验证，防 disclaimerService 再次成为「0 引用」的 F-00 软复发。
+ */
+export function checkDisclaimerCompliance() {
+  const r = auditDisclaimer(UNIFIED_DISCLAIMER);
+  return {
+    name: 'disclaimer-wording',
+    ok: r.ok,
+    warn: !r.ok,
+    detail: r.ok
+      ? '统一免责声明含「真实 A 股行情 + 模拟撮合」且保留不承诺收益等承诺（RQ-249）'
+      : `免责声明口径失守：缺 ${r.missingRequired.join('/')}、丢锚点 ${r.missingAnchors.join('/')}、禁用词 ${r.forbiddenHits.join('/')}`,
+    audit: r,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -512,6 +531,8 @@ export async function runVerify(opts = {}) {
     checkIdentityWordingCompliance({ ...o }),
     // v39 RQ-233：首屏叙事导向固化（首屏渲染文案不得含「交易大厅」门面错位）
     checkFirstScreenNarrative({ ...o }),
+    // v40 RQ-249：免责声明口径统一固化（真实 A 股行情 + 模拟撮合 + 不承诺收益）
+    checkDisclaimerCompliance(),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，

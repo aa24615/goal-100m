@@ -24,6 +24,7 @@
  */
 
 import { buildOrderLine, feeBreakdown, SETTLEMENT_RULES } from './settlementService.js';
+import { unifiedDisclaimer } from './disclaimerService.js';
 
 /** 训练撮合不引入滑点模型：这里是唯一事实来源，页面禁止另写一套 */
 export const SLIPPAGE_RULE = {
@@ -329,7 +330,8 @@ export function buildSettlementAudit(o) {
     },
     returnPct: Number.isFinite(Number(score.returnPct)) ? Number(score.returnPct) : null,
     buyHoldPct: Number.isFinite(Number(score.buyHoldPct)) ? Number(score.buyHoldPct) : null,
-    disclaimer: '以上为模拟撮合，基于真实历史日线行情；不涉及任何真实证券业务，不构成投资建议。',
+    // RQ-249 口径纠偏：统一 disclaimer（真实 A 股行情 + 模拟撮合 + 不承诺收益），防与别处漂移
+    disclaimer: unifiedDisclaimer('settlement'),
   };
 }
 
