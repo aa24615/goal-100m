@@ -17,6 +17,7 @@
 import { resolveTier, RATIO_GUARD_THRESHOLD, errorBandOf } from './checkupService.js';
 import { SEGMENT_TAGS } from './blindService.js';
 import { unifiedDisclaimer } from './disclaimerService.js';
+import { buildFirstWinGuide } from './firstWinGuideService.js';
 
 const ACTION_LABEL = { BUY: '买入', SELL: '卖出', HOLD: '观望' };
 
@@ -32,9 +33,10 @@ function num(v, digits = 2) {
  * @param {object} o.session    blind_sessions 行（含 alias / status / segment_tag / granularity）
  * @param {object} o.score      buildBlindScore 的结果
  * @param {number} [o.sampleSize] 体检单里的已平仓笔数（用于算「距下一档」）
+ * @param {boolean} [o.isFirstSession] 首局标记（RQ-253）：为真时成绩卡首屏附「可赢」正向反馈
  */
 export function buildScoreCard(o) {
-  const { session = null, score = null, sampleSize, sigma = null, expectancyR = null } = o && typeof o === 'object' ? o : {};
+  const { session = null, score = null, sampleSize, sigma = null, expectancyR = null, isFirstSession = false } = o && typeof o === 'object' ? o : {};
   const s = session && typeof session === 'object' ? session : {};
   const sc = score && typeof score === 'object' ? score : {};
 
@@ -67,6 +69,14 @@ export function buildScoreCard(o) {
     lines.push(`样本 ${n} 笔 < ${RATIO_GUARD_THRESHOLD} 笔护栏，本卡不给出胜率 / 期望值类结论。`);
   }
 
+  // RQ-253 首局正向反馈：只给行为事实 + 成长轨迹，与护栏同源，不承诺收益、不给比率结论。
+  // 仅显式 isFirstSession=true 时插入，默认不触发→既有断言（精确行数/文案）不受影响。
+  const firstWin = buildFirstWinGuide({ session: s, score: sc, sampleSize: n, isFirstSession });
+  if (firstWin.show) {
+    lines.push('—— 第一局的赢法（行为事实，不是收益承诺）——');
+    for (const extra of firstWin.lines) if (!extra.includes('模拟撮合')) lines.push(extra);
+  }
+
   // RQ-112 误差带 + 禁止用途：每次结算都必须带，而不是只在体检单里出现
   lines.push(`可信度：${band.text}`);
   lines.push(`不能拿它做什么：${band.cannot}`);
@@ -93,6 +103,8 @@ export function buildScoreCard(o) {
     // 硬约束：不承诺任何实物或现金奖励
     disclaimer: disclaimerText,
     tier: { key: tier.key, label: tier.label, remaining: tier.remaining, nextLabel: tier.next?.label ?? null },
+    // RQ-253：首局正向反馈结构（未触发时 show=false），供前端首屏决定是否渲染
+    firstWin: { show: firstWin.show, done: firstWin.done, growth: firstWin.growth, title: firstWin.title },
   };
 }
 

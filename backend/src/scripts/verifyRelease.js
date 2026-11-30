@@ -41,6 +41,7 @@ import { checkTelemetryConsistency, recordVerification, verificationStreak, late
 import { scanRepoWording } from '../services/identityWordingService.js';
 import { scanNarrativeFiles } from '../services/narrativeService.js';
 import { UNIFIED_DISCLAIMER, auditDisclaimer } from '../services/disclaimerService.js';
+import { buildFirstWinGuide, auditFirstWinGuide } from '../services/firstWinGuideService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -378,6 +379,31 @@ export function checkDisclaimerCompliance() {
   };
 }
 
+/**
+ * 首局正向反馈合规固化（RQ-253 · F-133 / I-17）：
+ * 用一条真实的首局反馈走一遍 build→audit，断言「赢的定义=行为事实、不承诺收益、
+ * 不给比率结论、口径统一」。把 RQ-253 固化进发布后验证，
+ * 防 firstWinGuideService 再次成为「0 引用」的 F-00 软复发。
+ */
+export function checkFirstWinGuide() {
+  const guide = buildFirstWinGuide({
+    session: { status: 'FINISHED' },
+    score: { tradeCount: 3, decisionPoints: 4 },
+    sampleSize: 3,
+    isFirstSession: true,
+  });
+  const audit = auditFirstWinGuide(guide);
+  return {
+    name: 'first-win-guide',
+    ok: guide.show === true && audit.ok,
+    warn: !(guide.show === true && audit.ok),
+    detail: audit.ok
+      ? '首局反馈以行为事实定义「赢」，无收益承诺/比率结论，口径统一（RQ-253）'
+      : `首局反馈口径失守：缺锚点 ${audit.missingAnchors.join('/')}、承诺 ${audit.promiseHits.join('/')}、比率结论 ${audit.ratioHits.join('/')}、统一声明 ${audit.hasUnifiedDisclaimer}`,
+    audit,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -533,6 +559,8 @@ export async function runVerify(opts = {}) {
     checkFirstScreenNarrative({ ...o }),
     // v40 RQ-249：免责声明口径统一固化（真实 A 股行情 + 模拟撮合 + 不承诺收益）
     checkDisclaimerCompliance(),
+    // v41 RQ-253：首局正向反馈合规固化（行为事实定义赢，不承诺收益/不给比率结论）
+    checkFirstWinGuide(),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
