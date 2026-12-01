@@ -6,6 +6,7 @@ import { useAuth } from '../auth';
 import TradePanel from '../components/TradePanel';
 import EquityChart, { type EquityMetric } from '../components/EquityChart';
 import Disclaimer from '../components/Disclaimer';
+import ClosedPositionAnalysis from '../components/ClosedPositionAnalysis';
 import type { Portfolio as PF, Holding, EquityResponse, Order } from '../types';
 import { formatMoney, formatPct, changeClass } from '../utils';
 import { usePortfolio } from '../hooks/usePortfolio';
@@ -19,6 +20,8 @@ export default function Portfolio() {
   const [metric, setMetric] = useState<EquityMetric>('total');
   const [sellTarget, setSellTarget] = useState<Holding | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  // 卖出清仓后同步刷新清仓分析（RQ-258 结算可重算）
+  const [closedRefresh, setClosedRefresh] = useState(0);
 
   const { data, reload: reloadPortfolio } = usePortfolio();
   const { equity, reload: reloadEquity } = useEquity(days);
@@ -39,6 +42,7 @@ export default function Portfolio() {
     reloadEquity();
     loadOrders();
     refreshAssets();
+    setClosedRefresh((v) => v + 1);
     setSellTarget(null);
   };
 
@@ -253,6 +257,11 @@ export default function Portfolio() {
           locale={{ emptyText: '暂无持仓，去行情中心挑选心仪的标的吧' }}
         />
       </Card>
+
+      <div style={{ marginTop: 16 }} data-testid="portfolio-closed-analysis">
+        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>清仓分析（已实现盈亏归因）</div>
+        <ClosedPositionAnalysis refreshSignal={closedRefresh} />
+      </div>
 
       <Modal
         title={`卖出 ${sellTarget?.name}（${sellTarget?.code}）`}

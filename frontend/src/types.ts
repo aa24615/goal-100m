@@ -116,6 +116,110 @@ export interface Order {
   createdAt: string;
 }
 
+/* ---------------- 清仓分析（一轮建仓 → 全部卖出归零） ---------------- */
+export type PnlClass = 'up' | 'down' | 'flat';
+
+/** 单轮清仓：同一标的从 0 持仓建仓到再次全部卖出归零 */
+export interface ClosedRound {
+  closeId: number;
+  code: string;
+  name: string;
+  openedAt: string;
+  closedAt: string;
+  openDate: string;
+  closeDate: string;
+  holdDays: number;
+  buyQty: number;
+  sellQty: number;
+  buyAmount: number;
+  sellAmount: number;
+  avgBuyPrice: number;
+  avgSellPrice: number;
+  fees: number;
+  /** 展示口径：逐笔 realized_pnl 之和（历史数据缺字段时回退现金流法） */
+  realizedPnl: number;
+  /** 对账基准：卖出净收入 − 买入总成本 */
+  cashFlowPnl: number;
+  ledgerRealizedPnl: number | null;
+  returnPct: number;
+  tradeCount: number;
+  buyCount: number;
+  sellCount: number;
+  pnlClass: PnlClass;
+}
+
+/** 按股票合并多轮清仓 */
+export interface ClosedStock {
+  code: string;
+  name: string;
+  roundCount: number;
+  totalPnl: number;
+  totalFees: number;
+  buyAmount: number;
+  sellAmount: number;
+  buyQty: number;
+  tradeCount: number;
+  winRounds: number;
+  lossRounds: number;
+  winRate: number;
+  returnPct: number;
+  avgHoldDays: number;
+  firstCloseDate: string;
+  lastCloseDate: string;
+  pnlClass: PnlClass;
+}
+
+export interface ClosedPositionBrief {
+  code: string;
+  name: string;
+  realizedPnl: number;
+  returnPct: number;
+  closeDate: string;
+}
+
+export interface ClosedPositionsSummary {
+  closedRounds: number;
+  closedStocks: number;
+  totalRealizedPnl: number;
+  pnlClass: PnlClass;
+  totalFees: number;
+  totalBuyAmount: number;
+  totalSellAmount: number;
+  totalTradeCount: number;
+  grossProfit: number;
+  grossLoss: number;
+  /** 无亏损轮次时为 null（表示无亏损可除，前端显示「—」） */
+  profitFactor: number | null;
+  winRounds: number;
+  lossRounds: number;
+  flatRounds: number;
+  winRate: number;
+  avgReturnPct: number;
+  weightedReturnPct: number;
+  avgHoldDays: number;
+  best: ClosedPositionBrief | null;
+  worst: ClosedPositionBrief | null;
+}
+
+export interface ClosedPositionsPayload {
+  summary: ClosedPositionsSummary;
+  rounds: ClosedRound[];
+  byStock: ClosedStock[];
+  /** RQ-257/RQ-95：绩效比率护栏，样本按完整清仓轮次计数 */
+  ratioGate: CheckupRatioGate;
+  meta: {
+    computedAt: string;
+    method: 'ledger' | 'cashflow';
+    cashFlowPnl: number;
+    ledgerPnl: number | null;
+    ledgerComplete: boolean;
+    diff: number | null;
+    reconciled: boolean | null;
+    tolerance: number;
+    definition: string;
+  };
+}
+
 export interface MarketSummary {
   up: number;
   down: number;

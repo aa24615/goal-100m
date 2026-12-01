@@ -376,6 +376,10 @@ export const getUserMix = (days = 90) => api.get<UserMixPayload>('/analytics/use
 export const getSettlement = (sessionId: number) =>
   api.get<import('./types').SettlementPayload>(`/blind/${sessionId}/settlement`);
 
+/** 清仓分析：以「一轮建仓 → 全部卖出归零」为单位对已清仓股票做归因 */
+export const getClosedPositions = () =>
+  api.get<import('./types').ClosedPositionsPayload>('/portfolio/closed-positions');
+
 /* ---------------- RQ-126 个人连打记录 ---------------- */
 export const getStreakRecord = (windowDays = 28) =>
   api.get<import('./types').StreakRecordPayload>('/challenge/streak/record', { params: { windowDays } });
