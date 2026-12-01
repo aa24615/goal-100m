@@ -5,7 +5,7 @@ import { ArrowLeftOutlined, StarOutlined, StarFilled } from '@ant-design/icons';
 import api from '../api';
 import { subscribe } from '../ws';
 import { useWatchlist } from '../hooks/useWatchlist';
-import StockChart from '../components/StockChart';
+import StockChartPanel from '../components/StockChartPanel';
 import TradePanel from '../components/TradePanel';
 import Disclaimer from '../components/Disclaimer';
 import type { StockDetail as Detail, StockQuote } from '../types';
@@ -127,8 +127,8 @@ export default function StockDetail() {
       </Card>
 
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-        <Card title="分时走势" style={{ flex: '1 1 600px', minWidth: 480 }}>
-          <StockChart detail={chartDetail} />
+        <Card title="行情走势（分时 / 日K / 周K / 月K）" style={{ flex: '1 1 600px', minWidth: 480 }}>
+          <StockChartPanel code={c} detail={chartDetail} />
         </Card>
         <Card title="交易" style={{ flex: '1 1 320px', minWidth: 300 }}>
           <TradePanel code={c} onTraded={() => message.success('持仓已更新')} />

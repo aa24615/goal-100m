@@ -146,6 +146,14 @@ export const getMarketStatus = () => api.get<MarketStatus>('/market/status');
 export const getStockDaily = (code: string, days = 120) =>
   api.get<{ code: string; count: number; bars: DailyBar[] }>(`/stocks/${code}/daily`, { params: { days } });
 
+/* K 线周期：day 原样取日线；week / month 由后端从真实日线聚合（bars 为聚合后根数） */
+export type KBarPeriod = 'day' | 'week' | 'month';
+export const getStockBars = (code: string, period: KBarPeriod, bars = 120) =>
+  api.get<{ code: string; period: KBarPeriod; count: number; bars: DailyBar[] }>(
+    `/stocks/${code}/daily`,
+    { params: { period, bars } }
+  );
+
 /* ---------------- RQ-28 自选分组与备注 ---------------- */
 export const getWatchlist = () => api.get<WatchItem[]>('/watchlist');
 export const getWatchGroups = () => api.get<{ group: string; count: number }[]>('/watchlist/groups');

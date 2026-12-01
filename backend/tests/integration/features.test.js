@@ -530,6 +530,49 @@ test('P1 [RQ-01/F-01] 个股日 K 线可查询', async () => {
   for (const k of ['seq', 'open', 'high', 'low', 'close']) assert.ok(b[k] !== undefined, `缺字段 ${k}`);
 });
 
+test('P1 [RQ-241] 周 K / 月 K 由真实日线聚合，口径正确（open=首日 / close=末日 / 高低极值 / 量额求和）', async () => {
+  const stock = await firstStock();
+  const d = await j(await fetch(`${base}/stocks/${stock.code}/daily?days=400`));
+  const dayBars = d.bars;
+  assert.ok(dayBars.length >= 10, '播种日线不足，无法校验聚合');
+
+  const assertAggMatches = (aggBar, group) => {
+    assert.ok(group.length >= 1, '聚合组内无日线');
+    assert.ok(Math.abs(aggBar.open - group[0].open) < 1e-6, `open 应为组内首日开盘: ${aggBar.open} vs ${group[0].open}`);
+    assert.ok(Math.abs(aggBar.close - group[group.length - 1].close) < 1e-6, 'close 应为组内末日收盘');
+    assert.ok(Math.abs(aggBar.high - Math.max(...group.map((x) => x.high))) < 1e-6, 'high 应为组内最高');
+    assert.ok(Math.abs(aggBar.low - Math.min(...group.map((x) => x.low))) < 1e-6, 'low 应为组内最低');
+    assert.ok(Math.abs(aggBar.volume - group.reduce((s, x) => s + x.volume, 0)) < 1e-6, 'volume 应为组内求和');
+  };
+
+  // 周 K：date 为该周周一；最新一周必然落在最近 400 根日 K 内，可反向聚合校验
+  const w = await j(await fetch(`${base}/stocks/${stock.code}/daily?period=week&bars=400`));
+  assert.equal(w.period, 'week');
+  assert.ok(w.bars.length >= 1, '无周 K 数据');
+  const lastW = w.bars[w.bars.length - 1];
+  assert.equal(new Date(`${lastW.date}T00:00:00Z`).getUTCDay(), 1, '周 K 的 date 应为周一');
+  assertAggMatches(lastW, dayBars.filter((x) => x.date >= lastW.date));
+  if (w.bars.length >= 2) {
+    assert.ok(
+      Math.abs(lastW.prevClose - w.bars[w.bars.length - 2].close) < 1e-6,
+      '周 K 的 prevClose 应为上一根周 K 收盘'
+    );
+  }
+
+  // 月 K：date 为自然月 1 日
+  const m = await j(await fetch(`${base}/stocks/${stock.code}/daily?period=month&bars=400`));
+  assert.equal(m.period, 'month');
+  assert.ok(m.bars.length >= 1, '无月 K 数据');
+  const lastM = m.bars[m.bars.length - 1];
+  assert.equal(new Date(`${lastM.date}T00:00:00Z`).getUTCDate(), 1, '月 K 的 date 应为当月 1 日');
+  assertAggMatches(lastM, dayBars.filter((x) => x.date >= lastM.date));
+
+  // 未知 period 回落为日 K（不 400/500）
+  const fallback = await j(await fetch(`${base}/stocks/${stock.code}/daily?period=bogus`));
+  assert.equal(fallback.period, 'day');
+  assert.ok(fallback.bars.length > 0);
+});
+
 test('P1 [RQ-28] 自选支持分组与备注，可持久化并修改', async () => {
   const u = await registerUser('watch');
   const stock = await firstStock();
