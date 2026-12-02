@@ -87,6 +87,39 @@ export default function ScoreCard({ data, onCopied, isMobile = false }: ScoreCar
         <Tag color="blue" data-testid="score-card-tier">
           {data.subtitle} · 可信度「{data.tier.label}」档
         </Tag>
+        {/*
+          RQ-253 首局正向反馈（v43 接线）：仅在后端判定 isFirstSession 且审计通过时渲染。
+          文案全部来自后端 buildFirstWinGuide（行为事实 + 成长轨迹，不含收益承诺/比率结论），
+          前端不自行拼装任何绩效断言——延续 v7 起「前端只渲染、不生成口径」的分层约定。
+        */}
+        {data.firstWin?.show === true && (
+          <div
+            data-testid="score-card-first-win"
+            style={{
+              borderLeft: '3px solid #52c41a',
+              background: '#f6ffed',
+              padding: isMobile ? 6 : 8,
+              marginBottom: 4,
+            }}
+          >
+            <div style={{ fontWeight: 600, fontSize: isMobile ? 12 : 13 }} data-testid="score-card-first-win-title">
+              {data.firstWin.title}
+            </div>
+            <div style={{ fontSize: isMobile ? 11 : 12, color: '#555' }} data-testid="score-card-first-win-definition">
+              {data.firstWin.winDefinition}
+            </div>
+            {(data.firstWin.lines || []).map((l) => (
+              <div key={l} style={{ fontSize: isMobile ? 11 : 12, color: '#333' }}>
+                {l}
+              </div>
+            ))}
+            {data.firstWin.growth?.message && (
+              <div style={{ fontSize: isMobile ? 11 : 12, color: '#389e0d' }} data-testid="score-card-first-win-growth">
+                {data.firstWin.growth.message}
+              </div>
+            )}
+          </div>
+        )}
         {(data.lines || []).map((l) => (
           <div key={l} style={{ fontSize: isMobile ? 12 : 13 }}>
             {l}

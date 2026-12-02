@@ -891,6 +891,23 @@ export interface BlindResume {
 
 /* ---------------- RQ-99 训练成绩卡 ---------------- */
 
+/** RQ-253 首局正向反馈：用行为事实定义「赢」，不含收益承诺/比率结论 */
+export interface ScoreCardFirstWin {
+  show: boolean;
+  done: boolean;
+  title: string;
+  winDefinition: string;
+  lines: string[];
+  growth: {
+    sampleSize: number;
+    tier: string;
+    next: string | null;
+    remaining: number;
+    reachedTop: boolean;
+    message: string;
+  } | null;
+}
+
 export interface ScoreCardPayload {
   title: string;
   subtitle: string;
@@ -899,6 +916,7 @@ export interface ScoreCardPayload {
   copyable: boolean;
   disclaimer: string;
   tier: { key: string; label: string; remaining: number; nextLabel: string | null };
+  firstWin?: ScoreCardFirstWin;
 }
 
 /* ---------------- RQ-96 训练漏斗 ---------------- */

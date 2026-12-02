@@ -404,6 +404,50 @@ export function checkFirstWinGuide() {
   };
 }
 
+/**
+ * RQ-253 接线固化（v43 · 防「半条链」F-00 复发）：
+ * v41/v42 只交付了服务 + 上述合规自检，生产路由不传 isFirstSession、前端无字段与 UI，
+ * 线上 firstWin.show 恒 false。本检查读真实源码，断言四层接线俱在：
+ *   ① 成绩卡路由透传 isFirstSession；② scoreCard 返回 firstWin 结构；
+ *   ③ 前端类型含 firstWin；④ 前端组件渲染 firstWin 区块；⑤ 成绩卡请求透传 first 标记。
+ * 依赖注入 readFn 便于无环境单测（本机运行，容器内 backend 镜像无前端源码属预期）。
+ */
+export function checkFirstWinWiring({ readFn = readFileSync, root = REPO_ROOT } = {}) {
+  const read = (rel) => {
+    try {
+      return readFn(join(root, rel));
+    } catch {
+      return '';
+    }
+  };
+  const route = read(join('backend', 'src', 'routes', 'blind.js'));
+  const card = read(join('backend', 'src', 'services', 'scoreCardService.js'));
+  const types = read(join('frontend', 'src', 'types.ts'));
+  const component = read(join('frontend', 'src', 'components', 'ScoreCard.tsx'));
+  const api = read(join('frontend', 'src', 'api.ts'));
+  const page = read(join('frontend', 'src', 'pages', 'Blind.tsx'));
+
+  const checks = {
+    routePassesFlag: route.includes('isFirstSession') && /req\.query\.first/.test(route),
+    cardReturnsFirstWin: /firstWin\s*:/.test(card) && card.includes('winDefinition'),
+    typesDeclareFirstWin: types.includes('ScoreCardFirstWin') && /firstWin\??\s*:/.test(types),
+    componentRendersFirstWin: component.includes('score-card-first-win') && component.includes('firstWin?.show'),
+    apiPassesFirst: /getScoreCard\s*=\s*\(id: number, first/.test(api),
+    pageSendsFirst: /firstParam\s*\?\s*getScoreCard\(session\.id, true\)/.test(page),
+  };
+  const missing = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+  const ok = missing.length === 0;
+  return {
+    name: 'first-win-wiring',
+    ok,
+    warn: !ok,
+    detail: ok
+      ? 'RQ-253 首局反馈全链路已接线（路由→成绩卡→类型→组件→请求）（v43）'
+      : `RQ-253 首局反馈链路断裂，缺失：${missing.join('、')}（线上 firstWin.show 恒 false）`,
+    checks,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -561,6 +605,8 @@ export async function runVerify(opts = {}) {
     checkDisclaimerCompliance(),
     // v41 RQ-253：首局正向反馈合规固化（行为事实定义赢，不承诺收益/不给比率结论）
     checkFirstWinGuide(),
+    // v43 RQ-253：首局反馈全链路接线固化（防「服务有、路由/前端没接」的半条链 F-00 复发）
+    checkFirstWinWiring({ ...o }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，

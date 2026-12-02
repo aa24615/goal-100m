@@ -359,12 +359,19 @@ router.get(
       sigma = review?.checkup?.sigma ?? null;
       expectancyR = review?.checkup?.expectancyR ?? null;
     }
+    /**
+     * RQ-253 首局正向反馈：沿用 RQ-110 口径——「由调用方显式声明这是引导局」，
+     * 直连 /blind/:id/card 不带 first=1 时不触发，避免把普通训练误判成首局。
+     * 前端 Blind.tsx 从首训引导（?first=1）进入时，成绩卡请求带 first=1。
+     */
+    const isFirstSession = req.query.first === '1' || req.query.first === 'true';
     const card = buildScoreCard({
       session: r.session,
       score: r.session.score || null,
       sampleSize,
       sigma,
       expectancyR,
+      isFirstSession,
     });
     await track(req.userId ?? null, 'score_card_view', { sessionId: id });
     res.json({

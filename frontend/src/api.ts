@@ -253,7 +253,9 @@ export const getBlindDict = () =>
   }>('/blind/dict');
 
 /* ---------------- RQ-99 训练成绩卡 ---------------- */
-export const getScoreCard = (id: number) => api.get<ScoreCardPayload>(`/blind/${id}/card`);
+/* RQ-253：从首训引导入口（?first=1）进入时透传 first 标记，后端据此触发首局正向反馈 */
+export const getScoreCard = (id: number, first = false) =>
+  api.get<ScoreCardPayload>(`/blind/${id}/card`, { params: first ? { first: '1' } : undefined });
 
 /* ---------------- RQ-102 训练与真实规则账户同源 ---------------- */
 export const getRuleParity = (id: number) => api.get<RuleParityPayload>(`/blind/${id}/parity`);

@@ -279,7 +279,9 @@ export default function Blind() {
       setEffective(eff);
       if (!eff || eff.scoreCard?.show !== false) {
         try {
-          const c = await getScoreCard(session.id);
+          // RQ-253 首局正向反馈：仅引导入口（?first=1）透传 second 参数，
+          // 普通入口保持 getScoreCard(id) 单参调用形状（既有测试/调用方兼容）。
+          const c = await (firstParam ? getScoreCard(session.id, true) : getScoreCard(session.id));
           setCard(c.data);
         } catch {
           setCard(null);

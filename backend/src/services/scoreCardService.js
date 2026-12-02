@@ -103,8 +103,17 @@ export function buildScoreCard(o) {
     // 硬约束：不承诺任何实物或现金奖励
     disclaimer: disclaimerText,
     tier: { key: tier.key, label: tier.label, remaining: tier.remaining, nextLabel: tier.next?.label ?? null },
-    // RQ-253：首局正向反馈结构（未触发时 show=false），供前端首屏决定是否渲染
-    firstWin: { show: firstWin.show, done: firstWin.done, growth: firstWin.growth, title: firstWin.title },
+    // RQ-253：首局正向反馈结构（未触发时 show=false），供前端首屏决定是否渲染。
+    // v43 补齐：附带 winDefinition / lines，让前端能直接渲染「赢的定义 + 行为事实」，
+    // 与成绩卡 text 同源（都来自 buildFirstWinGuide），不另写一套口径。
+    firstWin: {
+      show: firstWin.show,
+      done: firstWin.done,
+      growth: firstWin.growth,
+      title: firstWin.title,
+      winDefinition: firstWin.winDefinition,
+      lines: firstWin.lines,
+    },
   };
 }
 
