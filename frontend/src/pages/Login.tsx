@@ -45,7 +45,11 @@ export default function Login() {
           /* 隐私模式下写不进，但本次会话仍可用内存中的 token 走完一局 */
         }
       }
-      navigate('/blind');
+      // RQ-253 首局正向反馈（v44）：游客主入口是「免登录练一次」的起点，
+      // 必须带 first=1 才会进入首局引导链路（Blind.tsx 的 firstParam → 成绩卡 firstWin.show）。
+      // 此前不带该参数，游客（RQ-253 的主要对象）永远看不到「第一局怎么赢」，
+      // 只有训练中心 Training.tsx 的入口带 first=1 —— 典型的半条链 F-00。
+      navigate('/blind?first=1');
     } catch {
       // 游客会话失败时不静默：明确告知，否则用户以为按钮坏了
       message.error('游客会话创建失败，可直接注册或稍后重试');

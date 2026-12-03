@@ -448,6 +448,45 @@ export function checkFirstWinWiring({ readFn = readFileSync, root = REPO_ROOT } 
   };
 }
 
+/**
+ * RQ-253 游客入口首局标记接线固化（v44 · 防「半条链」F-00 再次复发）：
+ * v43 补齐了服务→路由→成绩卡→类型→组件→请求的五层链路，却漏了链路的「第一米」——
+ * 游客主入口 Login.tsx 的 onGuestTrain 跳 /blind 不带 first=1，而首局反馈只认
+ * params.get('first')==='1'。结果：RQ-253 最主要的受众（游客）永远看不到正向反馈，
+ * 只有从训练中心 Training.tsx 进入的登录用户能触发。
+ * 本检查读真实源码，断言游客入口产生 ?first=1。刻意独立于 checkFirstWinWiring：
+ * 后者的 checks 键被 v43 测试严格锁定，独立函数可避免破坏既有兼容性断言。
+ * 依赖注入 readFn 便于无环境单测（本机运行，容器内 backend 镜像无前端源码属预期）。
+ */
+export function checkGuestFirstEntryWiring({ readFn = readFileSync, root = REPO_ROOT } = {}) {
+  const read = (rel) => {
+    try {
+      return String(readFn(join(root, rel)));
+    } catch {
+      return '';
+    }
+  };
+  const login = read(join('frontend', 'src', 'pages', 'Login.tsx'));
+  const blind = read(join('frontend', 'src', 'pages', 'Blind.tsx'));
+
+  const checks = {
+    guestEntrySendsFirst: /navigate\(['"`]\/blind\?first=1['"`]\)/.test(login),
+    pageReadsFirstFlag: /params\.get\(['"`]first['"`]\)\s*===\s*['"`]1['"`]/.test(blind),
+    pagePassesFirstToFinish: /finishBlind\(session\.id,\s*firstParam\)/.test(blind),
+  };
+  const missing = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+  const ok = missing.length === 0;
+  return {
+    name: 'guest-first-entry-wiring',
+    ok,
+    warn: !ok,
+    detail: ok
+      ? 'RQ-253 游客主入口带 first=1，首局反馈从「第一米」贯通到成绩卡（v44）'
+      : `RQ-253 游客入口链路断裂，缺失：${missing.join('、')}（游客看不到第一局正向反馈）`,
+    checks,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -607,6 +646,8 @@ export async function runVerify(opts = {}) {
     checkFirstWinGuide(),
     // v43 RQ-253：首局反馈全链路接线固化（防「服务有、路由/前端没接」的半条链 F-00 复发）
     checkFirstWinWiring({ ...o }),
+    // v44 RQ-253：游客主入口 first=1 固化（防「训练中心有、游客入口没有」的半条链 F-00 复发）
+    checkGuestFirstEntryWiring({ ...o }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
