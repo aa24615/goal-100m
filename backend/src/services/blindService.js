@@ -996,7 +996,11 @@ export async function tradeInBlind({ userId, guestToken = null, sessionId, side,
     [s.id, s.cursor_seq, s.stock_code, s.stock_name, sd, q, p, round2(p * q), exec ? exec.fee : 0, exec ? exec.realizedPnl : 0]
   );
   await touchSession(s.id);
-  return getBlindSession(userId, s.id);
+  // RQ-253/RQ-108 游客成交修复（2026-12-05）：本函数是解构签名 `{userId, guestToken, ...}`，
+  // 若传裸 userId（游客为 null）给 getBlindSession，ownerWhere 会因无身份生成 FALSE →
+  // 返回 null → 路由层误报「训练不存在」404，但成交已写入 blind_orders（副作用已发生）。
+  // 必须传完整身份对象 own（含 guestToken），与 stepBlind / finishBlind 的调用形状一致。
+  return getBlindSession(own, s.id);
 }
 
 export async function listBlindSessions(userId, limit = 20) {

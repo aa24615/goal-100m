@@ -487,6 +487,47 @@ export function checkGuestFirstEntryWiring({ readFn = readFileSync, root = REPO_
   };
 }
 
+/**
+ * RQ-253/RQ-108 游客成交归属固化（2026-12-05 · 端到端冒烟抓出的真实 P0 缺陷）
+ *
+ * 背景：tradeInBlind 是解构签名 `{userId, guestToken, ...}`，曾写成
+ * `return getBlindSession(userId, s.id)`——游客 userId 为 null，guestToken 丢失，
+ * getBlindSession 内 ownerWhere(FALSE) → 返回 null → 路由误报「训练不存在」404，
+ * 但成交已写入 blind_orders（副作用已发生），用户会误以为没成交而重复下单。
+ *
+ * 纯函数单测全绿也走不到这里（涉及 DB 归属 + SQL），必须由端到端冒烟 + 本固化守住。
+ * 本函数只做源码级静态断言，随 verifyRelease 一起跑，防 F-00 复发。
+ */
+export function checkGuestTradeWiring({ readFn = readFileSync, root = REPO_ROOT } = {}) {
+  let src = '';
+  try {
+    src = String(readFn(join(root, 'backend', 'src', 'services', 'blindService.js')));
+  } catch {
+    src = '';
+  }
+  // 截取 tradeInBlind 函数体（到下一个 export async function 为止）
+  const start = src.indexOf('export async function tradeInBlind');
+  const end = start >= 0 ? src.indexOf('export async function', start + 10) : -1;
+  const body = start >= 0 && end > start ? src.slice(start, end) : '';
+
+  const checks = {
+    hasDestructuredSignature: /export async function tradeInBlind\s*\(\s*\{/.test(src),
+    returnsWithFullIdentity: /return\s+getBlindSession\(own,\s*s\.id\)/.test(body),
+    noBareUserIdReturn: !/return\s+getBlindSession\(userId,\s*s\.id\)/.test(body),
+  };
+  const missing = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+  const ok = body.length > 0 && missing.length === 0;
+  return {
+    name: 'guest-trade-wiring',
+    ok,
+    warn: !ok,
+    detail: ok
+      ? 'RQ-253/RQ-108 游客成交用完整身份对象返回，不再误报 404（成交已写入却报失败）'
+      : `游客成交归属链路异常（会误报 404、成交已写入却报失败）：${missing.join('、') || '未找到 tradeInBlind 函数体'}`,
+    checks,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -648,6 +689,8 @@ export async function runVerify(opts = {}) {
     checkFirstWinWiring({ ...o }),
     // v44 RQ-253：游客主入口 first=1 固化（防「训练中心有、游客入口没有」的半条链 F-00 复发）
     checkGuestFirstEntryWiring({ ...o }),
+    // v45 RQ-253/RQ-108：游客成交归属固化（防「成交已写入却报 404」复发，端到端冒烟抓出）
+    checkGuestTradeWiring({ ...o }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
