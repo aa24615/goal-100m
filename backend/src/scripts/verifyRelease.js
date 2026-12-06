@@ -42,6 +42,7 @@ import { scanRepoWording } from '../services/identityWordingService.js';
 import { scanNarrativeFiles } from '../services/narrativeService.js';
 import { UNIFIED_DISCLAIMER, auditDisclaimer } from '../services/disclaimerService.js';
 import { buildFirstWinGuide, auditFirstWinGuide } from '../services/firstWinGuideService.js';
+import { ACTIVITY_SIGNAL_SQL, activitySignalsOf, assessActivityRegression, ACTIVITY_RULES } from '../services/activityRegressionService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -297,6 +298,40 @@ export async function checkConsistency({ queryFn = null, days = 3650 } = {}) {
     return { name: 'telemetry-consistency', ok: true, warn: true, detail: '未提供 queryFn，跳过埋点一致性对账（RQ-158 未校验）' };
   }
   return checkTelemetryConsistency({ queryFn, days });
+}
+
+/* ------------------------------ 8b. 活动健康信号（RQ-255 / F-134） ------------------------------ */
+
+/**
+ * v47：把 0 生产引用的 activityRegressionService 接进发布后验证（消除 F-00 复发）。
+ *
+ * 定位是 WARN 而非 FAIL：活动停摆是「屋内有没有人」的运营信号（F-134），
+ * 不是「发布是否成功」的判据——若让它 FAIL，会把 unhealthy 的产品状态
+ * 误报成 unhealthy 的发布流程（与 RQ-160 的 streak 只告警同族）。
+ *
+ * 取数用 ACTIVITY_SIGNAL_SQL（真实列 event/created_at/is_test），
+ * 判定复用 assessActivityRegression 纯函数；无 DB 时 warn 降级并明示「未校验」。
+ */
+export async function checkActivityRegression({ queryFn = null, windowDays = ACTIVITY_RULES.windowDays } = {}) {
+  if (!queryFn) {
+    return { name: 'activity-regression', ok: true, warn: true, detail: '未提供 queryFn，跳过活动回归信号（F-134 未校验）' };
+  }
+  try {
+    const { rows } = await queryFn(ACTIVITY_SIGNAL_SQL, [windowDays]);
+    const signals = activitySignalsOf(rows[0]);
+    const a = assessActivityRegression({ ...signals, windowDays });
+    return {
+      name: 'activity-regression',
+      ok: true, // 信号项恒不阻断发布；健康度在 warn/assessment 里表达
+      warn: !a.ok,
+      detail: a.ok
+        ? `活动健康：7 天内 blind_start ${a.blindStart} 条（非自测 ${a.nonTest}），最后事件 ${a.lastEventAgeHours}h 前`
+        : `活动回归风险（F-134）：${a.reasons.map((r) => r.detail).join('；')}`,
+      assessment: a,
+    };
+  } catch (e) {
+    return { name: 'activity-regression', ok: true, warn: true, detail: `活动信号不可查，跳过：${e?.message || e}` };
+  }
 }
 
 /* ------------------------------ 8. 身份口径合规（RQ-193） ------------------------------ */
@@ -674,6 +709,8 @@ export async function runVerify(opts = {}) {
     checkErrorLogs({ since, ...o }),
     // RQ-158：埋点与业务表对账（差异不再靠人工翻表发现）
     await checkConsistency({ queryFn, days: o.consistencyDays || 3650 }),
+    // v47 RQ-255/F-134：活动回归信号（warn-only，让「屋内没人」在每次发布后显式暴露）
+    await checkActivityRegression({ queryFn, windowDays: o.activityWindowDays || ACTIVITY_RULES.windowDays }),
     // v15 阶段零：RQ-173~177 上线后断言
     await checkStageZero({ ...o, baseUrl }),
     await checkStatusTruth({ ...o, baseUrl }),

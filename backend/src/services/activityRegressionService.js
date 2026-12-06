@@ -76,3 +76,36 @@ export function assessActivityRegression(o = {}) {
       : `活动回归风险：${reasons.map((r) => r.detail).join('；')}`,
   };
 }
+
+/**
+ * 活动回归取数 SQL（RQ-255/F-134）：一条聚合拿到判定所需的三个数。
+ *   - blind_start 在窗口内的条数
+ *   - 其中非自测的条数（is_test=false 且用户非自测号）
+ *   - 窗口内最后一条事件距今的小时数
+ * 取数放调用方（verifyRelease），判定放上面的纯函数，遵守「取数/判定分离」约定。
+ * 列名以真实 schema 为准：event / created_at / is_test（无 event_name 列）。
+ */
+export const ACTIVITY_SIGNAL_SQL = `
+  SELECT
+    COUNT(*) FILTER (WHERE e.event = 'blind_start')::int AS blind_start,
+    COUNT(*) FILTER (WHERE e.event = 'blind_start'
+      AND e.is_test = FALSE AND COALESCE(u.is_test, FALSE) = FALSE)::int AS non_test,
+    EXTRACT(EPOCH FROM (NOW() - MAX(e.created_at))) / 3600.0 AS last_event_age_hours
+  FROM analytics_events e
+  LEFT JOIN users u ON u.id = e.user_id
+  WHERE e.created_at >= NOW() - ($1::int || ' days')::interval`;
+
+/**
+ * 把 ACTIVITY_SIGNAL_SQL 的 DB 行归一化为 assessActivityRegression 的入参。
+ * NULL / 空串先判空再 Number（v10 identityOf「Number(null)===0」同族教训）。
+ */
+export function activitySignalsOf(row = {}) {
+  const src = row && typeof row === 'object' ? row : {};
+  const n = (v) => (v == null || v === '' ? 0 : Math.max(0, Number(v) || 0));
+  const rawAge = src.last_event_age_hours;
+  return {
+    blindStartCount: n(src.blind_start),
+    nonTestCount: n(src.non_test),
+    lastEventAgeHours: rawAge == null || rawAge === '' ? null : Math.max(0, Number(rawAge) || 0),
+  };
+}
