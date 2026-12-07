@@ -6,6 +6,7 @@ import { logger } from '../logger.js';
 import { authMiddleware, optionalAuth } from '../auth.js';
 import { asyncHandler, parseIdParam, businessError } from '../middleware.js';
 import { identityOf, guestTokenFromRequest, guestQuota, normalizeGuestToken, GUEST_TODAY_SQL } from '../services/guestService.js';
+import { ingestEvidenceOf } from '../services/ingestIsolationService.js';
 import { resolveSessionLength, DEFAULT_BARS } from '../services/sessionLengthService.js';
 import { COMPLETION, isCompleted } from '../services/completionContract.js';
 import {
@@ -56,6 +57,9 @@ function blindIdentity(req, res, next) {
   optionalAuth(req, res, () => {
     const id = identityOf({ userId: req.userId ?? null, guestToken: guestTokenFromRequest(req) });
     if (id.anonymous) return res.status(401).json({ error: '未登录且未提供游客 token' });
+    // RQ-263：把请求上下文的埋点判定证据挂到身份上，供本请求内所有 trackOnce 复用，
+    // 保证服务端埋点与前端上报走同一套 is_test 判定口径（单一事实来源）。
+    id.ingest = ingestEvidenceOf(req);
     req.blindIdentity = id;
     next();
   });
@@ -87,7 +91,7 @@ async function trackGuide(identity, step, extra = {}) {
   };
   const ev = map[step];
   if (!ev || !identity.userId) return false;
-  return trackOnce(identity.userId, ev, extra, { guestToken: identity.guestToken });
+  return trackOnce(identity.userId, ev, extra, { guestToken: identity.guestToken, evidence: identity.ingest });
 }
 
 /** RQ-147 引导结算埋点：未达有效完成门槛时改发 invalid 事件，保留可诊断性 */
@@ -96,11 +100,11 @@ async function trackGuideFinish(identity, evaluation, extra = {}) {
   const gate = allowFinishTelemetry(evaluation);
   if (!gate.send) {
     // 不发 first_training_finish，但发一条可诊断的事件，避免「埋点没了就不知道发生了什么」
-    await trackOnce(identity.userId, 'blind_finish', { ...extra, invalid: true, blockers: evaluation.blockerKeys })
+    await trackOnce(identity.userId, 'blind_finish', { ...extra, invalid: true, blockers: evaluation.blockerKeys }, { evidence: identity.ingest })
       .catch(() => {});
     return { sent: false, reason: gate.reason, alternative: gate.alternative };
   }
-  await trackOnce(identity.userId, 'first_training_finish', extra, { guestToken: identity.guestToken }).catch(() => {});
+  await trackOnce(identity.userId, 'first_training_finish', extra, { guestToken: identity.guestToken, evidence: identity.ingest }).catch(() => {});
   return { sent: true, reason: 'effective' };
 }
 
@@ -224,7 +228,7 @@ router.post(
       guest: id.isGuest,
       tag: session.segment_tag || null,
       granularity: session.granularity || DEFAULT_GRANULARITY,
-    }, { guestToken: id.guestToken }).catch(() => {});
+    }, { guestToken: id.guestToken, evidence: id.ingest }).catch(() => {});
     if (req.body?.guide === true) await trackGuide(id, 'start', { sessionId: session.id, preset: len.key });
 
     // 训练中绝不返回 stock_code / stock_name，也不返回 seq（seq 可对回交易日历 → 日期）
@@ -299,7 +303,7 @@ router.get(
         sessionId: r.session?.id ?? null,
         cursorIndex: r.hint?.cursorIndex ?? null,
         totalBars: r.hint?.totalBars ?? null,
-      }, { guestToken: req.blindIdentity.guestToken }).catch(() => {});
+      }, { guestToken: req.blindIdentity.guestToken, evidence: req.blindIdentity.ingest }).catch(() => {});
     }
     res.json(r);
   })
@@ -692,7 +696,7 @@ router.post(
       effective: evaluation.effective,
       tradeCount: evaluation.tradeCount,
       durationSec: evaluation.durationSec,
-    }, { guestToken: req.blindIdentity.guestToken }).catch(() => {});
+    }, { guestToken: req.blindIdentity.guestToken, evidence: req.blindIdentity.ingest }).catch(() => {});
 
     // RQ-147：未达有效完成门槛时不发 first_training_finish，北极星分子不再被空跑刷满
     const guideTelemetry = req.body?.guide === true

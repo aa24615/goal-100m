@@ -7,6 +7,7 @@ import { logger } from './logger.js';
 import { asyncHandler, proxyClientIp } from './middleware.js';
 import { track } from './services/analyticsService.js';
 import { trackOnce } from './services/telemetryIntegrityService.js';
+import { ingestEvidenceOf } from './services/ingestIsolationService.js';
 import { normalizeChannel } from './services/northStarService.js';
 import { normalizeInviteCode } from './services/inviteService.js';
 
@@ -209,7 +210,8 @@ router.post(
       }
       // 埋点只带渠道，不含任何身份信息（硬约束 5）
       // RQ-143：注册是「一生一次」事件，去重后同一账号重复上报不会再进分母
-      await trackOnce(user.id, 'signup', { channel: chan }).catch(() => {});
+      // RQ-263：注册埋点同样在写入侧判 is_test，避免自测注册污染获客漏斗
+      await trackOnce(user.id, 'signup', { channel: chan }, { evidence: ingestEvidenceOf(req) }).catch(() => {});
       logger.info('注册成功', { userId: user.id, username: u, email: em, channel: chan, ip: req.ip });
       res.json({ token, user: userPayload(user) });
     } catch (e) {

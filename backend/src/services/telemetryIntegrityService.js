@@ -23,6 +23,7 @@
 import pool from '../db.js';
 import { logger } from '../logger.js';
 import { clampInt } from '../utils/num.js';
+import { isTestIngestOf } from './ingestIsolationService.js';
 
 /* ------------------------------------------------------------------ *
  * 一、去重维度                                                        *
@@ -310,12 +311,21 @@ export const DEFAULT_CONSISTENCY_RULES = [
  * ------------------------------------------------------------------ */
 
 /**
- * 去重写入埋点（RQ-143 的写入侧防线）。
+ * 去重写入埋点（RQ-143 的写入侧防线 + RQ-263 的写入侧 is_test 隔离）。
  *
  * 与 `analyticsService.track` 的区别：本函数带 dedupe_key 并依赖唯一索引，
  * 重复上报返回 `{recorded:false, duplicate:true}` 而不是静默多插一行。
  *
- * @returns {Promise<{recorded:boolean, duplicate:boolean, dedupeKey:string|null, event:string}>}
+ * RQ-263 / F-139（2026-12-08 实证）：此前本函数**两条 INSERT 都不写 `is_test`**，
+ * 于是所有服务端埋点（guest_training_* / blind_* / signup）都落 schema 默认的 FALSE，
+ * 集成测试同秒密集注入的游客埋点与真人混进同一个漏斗。现在写入侧统一判定：
+ *   - 调用方可传 `opts.evidence`（`ingestEvidenceOf(req)` 的输出）给出请求上下文证据；
+ *   - 未传证据时退化为「按 userId 是否已被打标」——调用方传了 `opts.user` 也能判；
+ *   - 判定规则复用 `isTestIngestOf` → `classifyIngest`，与前端上报同一口径。
+ *
+ * 向后兼容：dedupe_key 逻辑、返回值形状均不变，仅新增返回字段 `isTest`。
+ *
+ * @returns {Promise<{recorded:boolean, duplicate:boolean, dedupeKey:string|null, event:string, isTest:boolean}>}
  */
 export async function trackOnce(userId, event, payload = {}, opts = {}) {
   const o = opts && typeof opts === 'object' ? opts : {};
@@ -328,25 +338,39 @@ export async function trackOnce(userId, event, payload = {}, opts = {}) {
     at: o.at ?? new Date(),
   });
 
+  // RQ-263：写入侧判定 is_test。evidence 优先（含 headers/ip/user 全证据），
+  // 否则退化为直接喂给 isTestIngestOf 的 opts（兼容只传 user/isTest 的调用方）。
+  const evidence = o.evidence && typeof o.evidence === 'object' ? o.evidence : o;
+  const verdict = isTestIngestOf({
+    isTest: evidence.isTest,
+    headers: evidence.headers || {},
+    ua: evidence.ua || '',
+    privateIp: evidence.privateIp,
+    user: evidence.user || null,
+    body: evidence.body || p,
+  });
+  const isTest = verdict.isTest === true;
+
   if (!key) {
-    await pool.query('INSERT INTO analytics_events (user_id, event, payload) VALUES ($1,$2,$3)', [
+    await pool.query('INSERT INTO analytics_events (user_id, event, payload, is_test) VALUES ($1,$2,$3,$4)', [
       userId ?? null,
       event,
       JSON.stringify(p),
+      isTest,
     ]);
-    return { recorded: true, duplicate: false, dedupeKey: null, event };
+    return { recorded: true, duplicate: false, dedupeKey: null, event, isTest };
   }
 
   const { rowCount } = await pool.query(
-    `INSERT INTO analytics_events (user_id, event, payload, dedupe_key)
-     VALUES ($1,$2,$3,$4)
+    `INSERT INTO analytics_events (user_id, event, payload, dedupe_key, is_test)
+     VALUES ($1,$2,$3,$4,$5)
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
-    [userId ?? null, event, JSON.stringify(p), key]
+    [userId ?? null, event, JSON.stringify(p), key, isTest]
   );
 
   const recorded = (rowCount || 0) > 0;
   if (!recorded) logger.debug('埋点被去重拦截', { event, dedupeKey: key });
-  return { recorded, duplicate: !recorded, dedupeKey: key, event };
+  return { recorded, duplicate: !recorded, dedupeKey: key, event, isTest };
 }
 
 /** 每天要比对的计数：埋点侧与业务表侧一次取回（RQ-144） */

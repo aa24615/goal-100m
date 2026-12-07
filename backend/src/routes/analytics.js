@@ -27,6 +27,7 @@ import { buildTierProgress } from '../services/tierProgressService.js';
 import { withDevice } from '../services/deviceService.js';
 import { auditTelemetry, purgeDuplicates } from '../services/telemetryIntegrityService.js';
 import { boardScopeOf } from '../services/testIsolationService.js';
+import { evidenceFromRequest } from '../services/ingestIsolationService.js';
 import { firstTrainingEffectiveRate } from '../services/effectiveCompletionService.js';
 import { externalUserFunnel, userMix, planTestMarks, applyTestMarks } from '../services/testTrafficService.js';
 import { markPolluted } from '../services/telemetryIntegrityService.js';
@@ -83,7 +84,16 @@ router.post(
   asyncHandler(async (req, res) => {
     const { event, payload } = req.body || {};
     if (!isValidEvent(event)) throw businessError('未知事件类型', 400);
-    await track(req.userId, String(event), withDevice(payload, req));
+    // RQ-263：前端上报的埋点此前判定形同虚设（track 内部会 classifyIngest，但调用方
+    // 没传请求头/用户证据）。补齐证据，让自测 UA / 本机来源落在 is_test=true。
+    const ev = evidenceFromRequest(req);
+    await track(req.userId, String(event), withDevice(payload, req), {
+      headers: ev.headers,
+      ua: ev.ua,
+      privateIp: ev.privateIp,
+      user: req.user || null,
+      isTest: ev.isTest,
+    });
     res.json({ ok: true });
   })
 );

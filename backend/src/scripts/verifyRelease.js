@@ -563,6 +563,60 @@ export function checkGuestTradeWiring({ readFn = readFileSync, root = REPO_ROOT 
   };
 }
 
+/**
+ * RQ-263 / F-139（2026-12-08）：埋点写入侧 is_test 隔离固化。
+ *
+ * 根因是「服务有判定、写入路径没接线」——trackOnce 的两条 INSERT 都不写 is_test，
+ * 于是所有服务端埋点（guest_training_* / blind_* / signup）落成默认 FALSE，
+ * 自测流量污染首训漏斗。这里做源码级断言，防止下一个人改 trackOnce 时又漏列。
+ * 纯静态检查、不连库，可在无环境单测里跑。
+ */
+export function checkTelemetryIsolation({ readFn = readFileSync, root = REPO_ROOT } = {}) {
+  const read = (rel) => {
+    try {
+      return String(readFn(join(root, 'backend', 'src', rel)));
+    } catch {
+      return '';
+    }
+  };
+  const onceSrc = read('services/telemetryIntegrityService.js');
+  const blindSrc = read('routes/blind.js');
+  const authSrc = read('auth.js');
+  const analyticsSrc = read('routes/analytics.js');
+  const isolationSrc = read('services/ingestIsolationService.js');
+
+  const start = onceSrc.indexOf('export async function trackOnce');
+  const end = start >= 0 ? onceSrc.indexOf('\n}', start) : -1;
+  const body = start >= 0 && end > start ? onceSrc.slice(start, end) : '';
+
+  // 截取每条 INSERT 语句（到下一个 ')' 或反引号结束），检查是否含 is_test 列。
+  const insertStatements = body.match(/INSERT INTO analytics_events[\s\S]*?VALUES\s*\([^)]*\)/g) || [];
+  const allInsertsHaveIsTest =
+    insertStatements.length >= 2 && insertStatements.every((s) => /\bis_test\b/.test(s));
+
+  const checks = {
+    isolationServiceExists: /export function ingestEvidenceOf/.test(isolationSrc),
+    trackOnceImportsIsolation: /isTestIngestOf/.test(onceSrc) && /ingestIsolationService\.js/.test(onceSrc),
+    trackOnceDecidesIsTest: /const verdict\s*=\s*isTestIngestOf\(/.test(body),
+    allInsertsWriteIsTest: allInsertsHaveIsTest,
+    blindRoutesPassEvidence: (blindSrc.match(/evidence:\s*(?:id|req\.blindIdentity|identity)\.ingest/g) || []).length >= 3,
+    blindIdentityBuildsEvidence: /id\.ingest\s*=\s*ingestEvidenceOf\(req\)/.test(blindSrc),
+    signupPassesEvidence: /trackOnce\(user\.id,\s*'signup'[\s\S]{0,120}evidence:\s*ingestEvidenceOf\(req\)/.test(authSrc),
+    frontendTrackPassesEvidence: /evidenceFromRequest\(req\)/.test(analyticsSrc) && /privateIp:\s*ev\.privateIp/.test(analyticsSrc),
+  };
+  const missing = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
+  const ok = body.length > 0 && missing.length === 0;
+  return {
+    name: 'telemetry-isolation',
+    ok,
+    warn: !ok,
+    detail: ok
+      ? 'RQ-263 所有埋点写入路径在写入侧判 is_test，自测流量与真人可区分（F-139 不再复发）'
+      : `埋点 is_test 写入侧隔离链路异常（自测流量会污染首训漏斗）：${missing.join('、') || '未找到 trackOnce 函数体'}`,
+    checks,
+  };
+}
+
 /* ------------------------------ 9. 验证留痕（RQ-160） ------------------------------ */
 
 export function gitHead({ execFn = execFileSync, cwd = REPO_ROOT } = {}) {
@@ -728,6 +782,8 @@ export async function runVerify(opts = {}) {
     checkGuestFirstEntryWiring({ ...o }),
     // v45 RQ-253/RQ-108：游客成交归属固化（防「成交已写入却报 404」复发，端到端冒烟抓出）
     checkGuestTradeWiring({ ...o }),
+    // v48 RQ-263/F-139：埋点写入侧 is_test 隔离固化（防自测流量污染首训漏斗复发）
+    checkTelemetryIsolation({ ...o }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
