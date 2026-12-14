@@ -43,6 +43,12 @@ import { scanNarrativeFiles } from '../services/narrativeService.js';
 import { UNIFIED_DISCLAIMER, auditDisclaimer } from '../services/disclaimerService.js';
 import { buildFirstWinGuide, auditFirstWinGuide } from '../services/firstWinGuideService.js';
 import { ACTIVITY_SIGNAL_SQL, activitySignalsOf, assessActivityRegression, ACTIVITY_RULES } from '../services/activityRegressionService.js';
+import {
+  ISOLATION_FRESHNESS_SQL,
+  ISOLATION_EFFECTIVE_AT,
+  DEFAULT_WATCHED_EVENTS,
+  auditIsolationFreshness,
+} from '../services/telemetryFreshnessService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -331,6 +337,36 @@ export async function checkActivityRegression({ queryFn = null, windowDays = ACT
     };
   } catch (e) {
     return { name: 'activity-regression', ok: true, warn: true, detail: `活动信号不可查，跳过：${e?.message || e}` };
+  }
+}
+
+/**
+ * v50 RQ-282：埋点 is_test 读数的「时间对齐」审计（warn-only）。
+ *
+ * v42/v43/v44 连续三版从库里读 guest_training_* 全 is_test=false 就断言隔离未修，
+ * 但那 21 条事件创建于 12-04/12-06，早于 v48（12-08）写入侧修复——是修复前历史
+ * 数据。本检查把采样时间对齐到修复生效时刻，只对修复后样本下诊断，避免假阴性链条
+ * 第四次复发。定位 WARN 而非 FAIL：口径错配是「读数可信度」问题，不是发布失败。
+ *
+ * 无 DB 时 warn 降级并明示「未校验」，与 checkActivityRegression 同构。
+ */
+export async function checkTelemetryFreshness({ queryFn = null, effectiveAt = ISOLATION_EFFECTIVE_AT, watched = null, limit = 5000 } = {}) {
+  const watch = Array.isArray(watched) && watched.length ? watched : DEFAULT_WATCHED_EVENTS;
+  if (!queryFn) {
+    return { name: 'telemetry-freshness', ok: true, warn: true, detail: '未提供 queryFn，跳过埋点时间对齐审计（RQ-282 未校验）' };
+  }
+  try {
+    const { rows } = await queryFn(ISOLATION_FRESHNESS_SQL, [watch, limit]);
+    const a = auditIsolationFreshness({ rows, effectiveAt, watched: watch });
+    return {
+      name: 'telemetry-freshness',
+      ok: true, // 口径项恒不阻断发布；可信度在 warn/assessment 里表达
+      warn: !a.conclusive,
+      detail: `${a.verdict}：${a.note}`,
+      assessment: a,
+    };
+  } catch (e) {
+    return { name: 'telemetry-freshness', ok: true, warn: true, detail: `埋点时间审计不可查，跳过：${e?.message || e}` };
   }
 }
 
@@ -784,6 +820,8 @@ export async function runVerify(opts = {}) {
     checkGuestTradeWiring({ ...o }),
     // v48 RQ-263/F-139：埋点写入侧 is_test 隔离固化（防自测流量污染首训漏斗复发）
     checkTelemetryIsolation({ ...o }),
+    // v50 RQ-282：埋点读数时间对齐审计（防「修复前历史数据被误判为隔离未修」第四次复发）
+    await checkTelemetryFreshness({ queryFn, effectiveAt: o.isolationEffectiveAt, watched: o.isolationWatched }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
