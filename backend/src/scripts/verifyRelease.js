@@ -49,6 +49,11 @@ import {
   DEFAULT_WATCHED_EVENTS,
   auditIsolationFreshness,
 } from '../services/telemetryFreshnessService.js';
+import {
+  auditDecisionLedger,
+  escalationOf,
+  seriesVerdict,
+} from '../services/terminalDecisionService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -781,6 +786,68 @@ export async function checkStatusTruth({ fetchFn = fetch, baseUrl = defaultBaseU
   }
 }
 
+/**
+ * v51 M78/RQ-285~286 终局决策台账（warn-only）。
+ *
+ * 需求表 v42~v45 连续 4 版提请 owner 拍板「A 开放 or B 停止」，但「是否已拍板」
+ * 一直靠人读 3000 行文档判断——没有机器可读信号，自动化每版只能重问一遍，这正是
+ * 空转持续的机制。本检查把决策状态固化进发布后验证：
+ *   - 未拍板且逾期 → warn「应停止本自动化 / 升级」，不阻断发布（决策是运营状态，非发布失败）；
+ *   - 已拍板 B 停止 → warn「应暂停本系列」；
+ *   - 已拍板 A 且公网 ready → 不 warn（正常推进阶段一）。
+ * 决策台账由调用方注入（decisions）；owner 状态从 status-truth 端点实时取，
+ * 保证「具名+日期+生效」由 terminalDecisionService 严格判定，本函数只做取数与 warn 表达。
+ */
+export async function checkTerminalDecision({
+  decisions = [],
+  fetchFn = fetch,
+  baseUrl = defaultBaseUrl(),
+} = {}) {
+  const ledger = auditDecisionLedger({ decisions });
+  let owner = {};
+  let publicReady = false;
+  try {
+    const [truthRes, accessRes] = await Promise.all([
+      fetchFn(`${baseUrl}/api/public/status-truth`, { redirect: 'manual' }),
+      fetchFn(`${baseUrl}/api/public/access`, { redirect: 'manual' }),
+    ]);
+    if (truthRes.ok) {
+      const t = await truthRes.json();
+      owner = {
+        state: t?.ownerState ?? null,
+        daysLeft: typeof t?.countdown?.daysLeft === 'number' ? t.countdown.daysLeft : null,
+        owner: t?.owner ?? null,
+        deadline: t?.countdown?.deadline ?? null,
+      };
+    }
+    if (accessRes.ok) {
+      const a = await accessRes.json();
+      publicReady = a?.ready === true;
+      if (!owner.owner && a?.owner?.owner) owner.owner = a.owner.owner;
+      if (owner.state == null && a?.owner?.state) owner.state = a.owner.state;
+      if (owner.daysLeft == null && typeof a?.owner?.daysLeft === 'number') owner.daysLeft = a.owner.daysLeft;
+    }
+  } catch (e) {
+    return {
+      name: 'terminal-decision',
+      ok: true,
+      warn: true,
+      detail: `终局决策状态不可查（端点不可达：${e?.message || e}），按「未拍板」保守告警`,
+      assessment: { ledger, escalation: escalationOf({ ledger, owner: {} }), series: seriesVerdict({ ledger, owner: {}, publicReady: false }) },
+    };
+  }
+  const escalation = escalationOf({ ledger, owner });
+  const series = seriesVerdict({ ledger, owner, publicReady });
+  const warn = series.verdict !== 'A_PROCEED';
+  return {
+    name: 'terminal-decision',
+    ok: true, // 决策状态恒不阻断发布；是否该停系列在 warn/assessment 表达
+    warn,
+    detail: `${series.verdict}：${series.reason}（决策状态 ${ledger.state}，升级级别 ${escalation.level}）`,
+    assessment: { ledger, escalation, series },
+  };
+}
+
 /* ------------------------------ 汇总 ------------------------------ */
 
 export async function runVerify(opts = {}) {
@@ -822,6 +889,8 @@ export async function runVerify(opts = {}) {
     checkTelemetryIsolation({ ...o }),
     // v50 RQ-282：埋点读数时间对齐审计（防「修复前历史数据被误判为隔离未修」第四次复发）
     await checkTelemetryFreshness({ queryFn, effectiveAt: o.isolationEffectiveAt, watched: o.isolationWatched }),
+    // v51 M78/RQ-285~286：终局决策台账（未拍板/逾期显式告警，warn-only，防「无人拍板还写下一版」）
+    await checkTerminalDecision({ ...o, decisions: o.decisions || [], baseUrl }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
