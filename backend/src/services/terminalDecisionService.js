@@ -164,6 +164,7 @@ export const ESCALATION_THRESHOLDS = Object.freeze({ remind: 0, escalate: 7, sto
  * @param {object} o
  * @param {object} [o.ledger]    auditDecisionLedger 的返回
  * @param {object} [o.owner]     ownerState 的返回（{state, daysLeft, owner, deadline}）
+ * @param {number} [o.remindersMade] 已提请次数（默认 3，保持历史口径）；调用方可传真实次数避免文案永远停在旧值（F-153）
  * @returns {{level:'none'|'remind'|'escalate'|'stop-review', daysOverdue:number, message:string, shouldEscalate:boolean}}
  *   level 恒不阻断发布，仅在 warn 里表达（同 checkActivityRegression）。
  */
@@ -173,6 +174,8 @@ export function escalationOf(o = {}) {
     ? src.ledger
     : auditDecisionLedger({ decisions: src.decisions });
   const own = src.owner && typeof src.owner === 'object' ? src.owner : {};
+  const reminders = typeof src.remindersMade === 'number' && Number.isFinite(src.remindersMade) && src.remindersMade > 0
+    ? Math.floor(src.remindersMade) : 3;
 
   if (ledger.hasFormalDecision) {
     return { level: 'none', daysOverdue: 0, shouldEscalate: false, message: '终局决策已正式拍板，无需升级提醒。' };
@@ -186,7 +189,7 @@ export function escalationOf(o = {}) {
   if (ownerState === 'overdue' || daysOverdue > 0) {
     if (daysOverdue > ESCALATION_THRESHOLDS.stopReview) {
       level = 'stop-review';
-      message = `终局决策逾期 ${daysOverdue} 天仍未拍板（第 3 次提请无人响应）：应停止本评审自动化，提请 owner 拍板或正式决议不开放。`;
+      message = `终局决策逾期 ${daysOverdue} 天仍未拍板（第 ${reminders} 次提请无人响应）：应停止本评审自动化，提请 owner 拍板或正式决议不开放。`;
     } else if (daysOverdue >= ESCALATION_THRESHOLDS.escalate) {
       level = 'escalate';
       message = `终局决策逾期 ${daysOverdue} 天：按 RQ-160 升级给责任人，不再滚动到下一版。`;

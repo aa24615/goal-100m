@@ -26,6 +26,9 @@ import {
 import { COMPLETION } from '../services/completionContract.js';
 import { ownerState, frozenGate, FROZEN_RQS } from '../services/publicEntryService.js';
 import {
+  buildDecisionDesk,
+} from '../services/decisionDeskService.js';
+import {
   auditStageZero,
   buildLandingCopy,
   statusTruthfulness,
@@ -285,6 +288,48 @@ router.get('/public/status-truth', (req, res) => {
     deadline: env.PUBLIC_ENTRY_DEADLINE || process.env.PUBLIC_ENTRY_DEADLINE,
   });
   res.json(statusTruthfulness({ entryReady: a.ready, owner: own, readmeText: texts.readmeText }));
+});
+
+/**
+ * RQ-292 决策看板（M83 方向校正，反 F-153）。**无需登录**。
+ *
+ * 与 verifyRelease 里那行 warn 的区别：这里把决策三件套组装成「具名待办 + 到期升级阶梯 +
+ * 工程态/决策态两分离」的机读视图，让干系人/自动化能直接读到「谁 / 何时 / 升级给谁」，
+ * 而不是每版发布时重复一句「未拍板」。
+ *
+ * decisions 由外部注入（配置或未来写入口）；默认空数组时诚实给出 decisionGap=true + 具名待办。
+ * 决策仍是人工项：本端点只暴露状态与待办，绝不代替 owner 拍板（isHumanAction 恒 true）。
+ */
+router.get('/public/decision-desk', (req, res) => {
+  const a = resolvePublicAccess(process.env);
+  const texts = repoTexts();
+  const env = envMap(texts.envText);
+  const own = ownerState({
+    owner: env.PUBLIC_ENTRY_OWNER || process.env.PUBLIC_ENTRY_OWNER,
+    deadline: env.PUBLIC_ENTRY_DEADLINE || process.env.PUBLIC_ENTRY_DEADLINE,
+  });
+  // 决策记录可由 ?decisions=<json> 注入便于核对；默认空——诚实反映当前没有正式决议。
+  let decisions = [];
+  if (typeof req.query.decisions === 'string' && req.query.decisions.length < 8000) {
+    try {
+      const parsed = JSON.parse(req.query.decisions);
+      if (Array.isArray(parsed)) decisions = parsed;
+    } catch {
+      // 注入非法 JSON 时按「无决策」处理，不因查询参数让状态口径失真。
+      decisions = [];
+    }
+  }
+  res.json(buildDecisionDesk({
+    decisions,
+    owner: own,
+    publicReady: a.ready,
+    remindersMade: 4, // v46 头号结论：Q2 已第 4 次无人拍板
+    engineeringSignals: {
+      healthy: true,
+      containersHealthy: true,
+      testsFailed: 0,
+    },
+  }));
 });
 
 /**

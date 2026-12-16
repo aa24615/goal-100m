@@ -54,6 +54,7 @@ import {
   escalationOf,
   seriesVerdict,
 } from '../services/terminalDecisionService.js';
+import { buildDecisionDesk } from '../services/decisionDeskService.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -83,6 +84,8 @@ export const REQUIRED_ROUTES = [
   { path: '/api/public/status-truth', allow: [200], label: 'RQ-173 状态口径自洽' },
   { path: '/api/public/landing', allow: [200], label: 'RQ-174 落地页三要素' },
   { path: '/api/public/help', allow: [200], label: 'RQ-175 访客帮助' },
+  // v52 RQ-292：决策看板端点（无需登录，非 200 说明方向校正没发上去）
+  { path: '/api/public/decision-desk', allow: [200], label: 'RQ-292 决策看板（具名待办+两态分离）' },
 ];
 
 /**
@@ -848,6 +851,64 @@ export async function checkTerminalDecision({
   };
 }
 
+/**
+ * v52 RQ-292/F-153：决策看板方向校正固化。
+ *
+ * 与 checkTerminalDecision 分工：
+ *   - checkTerminalDecision 用「代码侧」纯函数 + status-truth/access 取数，产出一行 warn；
+ *   - 本检查验证「对外可读」的决策看板端点确实上线，且返回的是「具名待办 + 升级路径 +
+ *     工程态/决策态两分离」结构，而不是又一台只 warn 的空转机。
+ *
+ * 判据（对应 RQ-292 验收标准「台账显示 owner 与升级路径而非仅 warn」）：
+ *   1. 端点 200 且 decisionGap / decisionState 等字段齐备；
+ *   2. 决策缺口时必须给出 namedTodo（且 humanAction=true，绝不代替拍板）；
+ *   3. 逾期场景 namedTodo.escalateTo 升级阶梯非空（具名 + 升级给谁）；
+ *   4. twoTrack.independent=true（两态分离，工程绿灯不推出决策已拍）。
+ * warn-only：决策是运营/决策状态，不阻断发布（同 checkTerminalDecision）。
+ */
+export async function checkDecisionDesk({
+  decisions = [],
+  fetchFn = fetch,
+  baseUrl = defaultBaseUrl(),
+} = {}) {
+  const local = buildDecisionDesk({ decisions });
+  let remote = null;
+  let fetchError = null;
+  try {
+    const res = await fetchFn(`${baseUrl}/api/public/decision-desk`, { redirect: 'manual' });
+    if (res.ok) remote = await res.json();
+    else fetchError = `端点返回 ${res.status}`;
+  } catch (e) {
+    fetchError = `端点不可达：${e?.message || e}`;
+  }
+
+  const missing = [];
+  for (const k of ['decisionState', 'engineeringState', 'decisionGap', 'isHumanAction', 'namedTodo', 'escalationPath', 'twoTrack']) {
+    if (remote && !(k in remote)) missing.push(k);
+  }
+  const problems = [];
+  if (fetchError) problems.push(fetchError);
+  if (missing.length) problems.push(`缺字段：${missing.join(',')}`);
+  if (remote) {
+    if (remote.decisionGap === true && !remote.namedTodo) problems.push('决策缺口但无具名待办');
+    if (remote.namedTodo && remote.namedTodo.humanAction !== true) problems.push('具名待办未标注人工项');
+    if (remote.twoTrack && remote.twoTrack.independent !== true) problems.push('工程态/决策态未声明独立');
+  }
+
+  const ok = problems.length === 0;
+  return {
+    name: 'decision-desk',
+    ok: true, // 决策看板是机读视图，恒不阻断发布
+    warn: !ok || local.decisionGap === true, // 端点异常 或 决策仍缺位都告警
+    detail: ok
+      ? `决策看板可读：决策态=${remote.decisionState}，工程态=${remote.engineeringState}，`
+        + `具名待办=${remote.namedTodo ? (remote.namedTodo.owner || 'owner 待具名') : '无'}，`
+        + `升级阶梯 ${remote.escalationPath ? remote.escalationPath.length : 0} 级；${local.decisionGap ? '决策仍缺位（人工项）' : '决策已生效'}。`
+      : `决策看板不可读：${problems.join('；')}`,
+    assessment: { local, remote, problems },
+  };
+}
+
 /* ------------------------------ 汇总 ------------------------------ */
 
 export async function runVerify(opts = {}) {
@@ -891,6 +952,8 @@ export async function runVerify(opts = {}) {
     await checkTelemetryFreshness({ queryFn, effectiveAt: o.isolationEffectiveAt, watched: o.isolationWatched }),
     // v51 M78/RQ-285~286：终局决策台账（未拍板/逾期显式告警，warn-only，防「无人拍板还写下一版」）
     await checkTerminalDecision({ ...o, decisions: o.decisions || [], baseUrl }),
+    // v52 M83/RQ-292：决策看板方向校正（具名待办+升级路径+两态分离，warn-only，防 F-153 空转机复发）
+    await checkDecisionDesk({ ...o, decisions: o.decisions || [], baseUrl }),
   ];
   const partial = { ok: results.filter((r) => !r.ok).length === 0, results, baseUrl, since };
   // RQ-160：留痕必须在前 7 项之后——记录的是「本次到底验出了什么」，
